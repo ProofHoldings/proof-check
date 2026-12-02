@@ -276,3 +276,46 @@ describe('--card', () => {
     expect(report.exitCode).toBe(1);
   });
 });
+
+describe('a place the lookup reports in force, where the token did not verify here (h-fix-delegation-claim-cache-staleness SC-7)', () => {
+  it('reports the local outcome for that place, never "found_in_force"', async () => {
+    const token = await signJwt(delegationClaims(), key);
+    const report = await runCheck({ delegate: DELEGATE, apiOrigin: API, fetch: (await lookupWith([{ token }], { valid: false, reason: 'suspended' })).fetch });
+    expect(report.exitCode).toBe(1);
+    expect(report.tokens[0]).toMatchObject({ outcome: 'invalid', reason: 'suspended' });
+    expect(report.locations[0]).toMatchObject({ id: 'npm_metadata', result: 'invalid' });
+    expect(report.locations[0].detail).toBe('The lookup reported a delegation in force here; it did not verify locally (suspended).');
+  });
+
+  it('keeps "found_in_force" where a token found there did verify', async () => {
+    const token = await signJwt(delegationClaims(), key);
+    const report = await runCheck({ delegate: DELEGATE, apiOrigin: API, fetch: (await lookupWith([{ token }])).fetch });
+    expect(report.locations[0].result).toBe('found_in_force');
+  });
+
+  it('reports a place whose token could not be confirmed as could-not-check, matching the answer', async () => {
+    const token = await signJwt(delegationClaims(), key);
+    const net = mockFetch({ [claimUrl(DELEGATE)]: { json: claimAnswer(DELEGATE, [{ token }]) }, [JWKS_URI]: { status: 503, json: {} } });
+    const report = await runCheck({ delegate: DELEGATE, apiOrigin: API, fetch: net.fetch });
+    expect(report.exitCode).toBe(2);
+    expect(report.locations[0]).toMatchObject({ id: 'npm_metadata', result: 'unconfirmed' });
+    expect(report.locations[0].detail).toContain('it did not verify locally');
+  });
+
+  it('keeps "found_in_force" where one of two tokens found there verified', async () => {
+    const mismatched = await signJwt(delegationClaims({ delegate: 'pkg:npm/other' }), key);
+    const good = await signJwt(delegationClaims({ jti: 'ph_jti_00000000000000000000000000000005' }), key);
+    const report = await runCheck({ delegate: DELEGATE, apiOrigin: API, fetch: (await lookupWith([{ token: mismatched }, { token: good }])).fetch });
+    expect(report.tokens.map((token) => token.outcome)).toEqual(['invalid', 'verified']);
+    expect(report.locations[0].result).toBe('found_in_force');
+  });
+
+  it('keeps a place no reported token names as the lookup wrote it', async () => {
+    const token = await signJwt(delegationClaims(), key);
+    const answer = claimAnswer(DELEGATE, [{ token }]);
+    (answer.delegations as Array<{ found_at: string[] }>)[0].found_at = ['mcp_registry'];
+    const net = mockFetch({ [claimUrl(DELEGATE)]: { json: answer }, [JWKS_URI]: jwks(key), [STATUS_ENDPOINT]: { json: { valid: false, reason: 'revoked' } } });
+    const report = await runCheck({ delegate: DELEGATE, apiOrigin: API, fetch: net.fetch });
+    expect(report.locations[0].result).toBe('found_in_force');
+  });
+});

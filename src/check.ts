@@ -143,8 +143,28 @@ function tokenResult(result: VerificationResult, reportedPrincipal: string | nul
   return { reportedPrincipal, foundAt, outcome, reason: result.reason, message: result.message, delegation: null };
 }
 
+/**
+ * A place the lookup marked `found_in_force` takes the local outcome when no token found there verified
+ * here (failed or could not be confirmed), so one report cannot say "in force" under an answer that does not.
+ */
+function reconcileLocations(report: CheckReport): CheckedLocation[] {
+  return report.locations.map((location) => {
+    if (location.result !== 'found_in_force') return location;
+    const found = report.tokens.filter((token) => token.foundAt.includes(location.id));
+    if (found.length === 0 || found.some((token) => token.outcome === 'verified')) return location;
+    const first = found[0];
+    return {
+      ...location,
+      result: first.outcome,
+      reason: first.reason,
+      detail: `The lookup reported a delegation in force here; it did not verify locally (${first.reason ?? 'unknown'}).`,
+    };
+  });
+}
+
 /** The answer the local outcomes support — see the module comment for why `unconfirmed` is never a negative. */
-function settle(report: CheckReport): CheckReport {
+function settle(unreconciled: CheckReport): CheckReport {
+  const report = { ...unreconciled, locations: reconcileLocations(unreconciled) };
   if (report.tokens.some((token) => token.outcome === 'verified')) return { ...report, exitCode: 0, answer: 'delegated' };
   const unconfirmed = report.tokens.filter((token) => token.outcome === 'unconfirmed');
   if (unconfirmed.length > 0) {

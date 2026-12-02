@@ -66,3 +66,50 @@ describe('a verified token', () => {
     expect(text).not.toContain('· issued ');
   });
 });
+
+describe('a token the lookup found in force that is suspended when checked here (h-fix-delegation-claim-cache-staleness SC-7)', () => {
+  let text: string;
+
+  beforeAll(async () => {
+    const key = await generateKey();
+    const token = await signJwt(delegationClaims(), key);
+    const delegate = 'pkg:npm/postmark-mcp';
+    const { fetch } = mockFetch({
+      [claimUrl(delegate)]: { json: claimAnswer(delegate, [{ token }]) },
+      [JWKS_URI]: jwks(key),
+      [STATUS_ENDPOINT]: { json: { valid: false, reason: 'suspended' } },
+    });
+    resetJwksCache();
+    const report = await runCheck({ delegate, apiOrigin: API, fetch });
+    expect(report.answer).toBe('no_delegation_found');
+    text = formatReport(report);
+  });
+
+  it('never prints "in force" for the place the token was found', () => {
+    expect(text).not.toContain('delegation found, in force');
+    expect(text).toContain('did not verify — The lookup reported a delegation in force here; it did not verify locally (suspended).');
+  });
+});
+
+describe('a token the lookup found in force that cannot be confirmed here (h-fix-delegation-claim-cache-staleness SC-7)', () => {
+  let text: string;
+
+  beforeAll(async () => {
+    const key = await generateKey();
+    const token = await signJwt(delegationClaims(), key);
+    const delegate = 'pkg:npm/postmark-mcp';
+    const { fetch } = mockFetch({
+      [claimUrl(delegate)]: { json: claimAnswer(delegate, [{ token }]) },
+      [JWKS_URI]: { status: 503, json: {} },
+    });
+    resetJwksCache();
+    const report = await runCheck({ delegate, apiOrigin: API, fetch });
+    expect(report.answer).toBe('could_not_check');
+    text = formatReport(report);
+  });
+
+  it('prints the place as could not be confirmed, never "in force"', () => {
+    expect(text).not.toContain('delegation found, in force');
+    expect(text).toMatch(/: could not be confirmed — The lookup reported a delegation in force here; it did not verify locally \(.+\)\./);
+  });
+});
